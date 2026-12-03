@@ -5,6 +5,7 @@
 #include "Network/Auth/MinecraftAuthentication.h"
 #include "Network/Auth/XboxLiveConfig.h"
 #include "Network/Crypto/KeyPair.h"
+#include "Network/LoginChainVerifier.h"
 #include "Network/Server/BedrockListener.h"
 #include "Network/Session/XboxPresenceService.h"
 #include "Protocol/Packets/ItemRegistryPacket.h"
@@ -16,6 +17,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
+#include <filesystem>
 #include <utility>
 
 namespace {
@@ -40,7 +43,7 @@ BroadcastAccount::BroadcastAccount(BroadcastAccountConfig account, const Broadca
 }
 
 BroadcastAccount::~BroadcastAccount() {
-    stop();
+    _closeListener();
     for (std::thread &worker: mWorkers) {
         if (worker.joinable())
             worker.join();
@@ -49,18 +52,23 @@ BroadcastAccount::~BroadcastAccount() {
         std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_STEP_MS));
 }
 
-void BroadcastAccount::stop() {
-    std::lock_guard<std::mutex> guard(mListenerMutex);
-    if (mListener != nullptr)
-        mListener->close();
-}
-
 bool BroadcastAccount::signIn(std::string &outError) {
     if (mAuthentication == nullptr) {
+        const std::filesystem::path cacheDirectory =
+                std::filesystem::path(mAccount.mTokenCachePath).parent_path();
+        if (!cacheDirectory.empty()) {
+            std::error_code error;
+            std::filesystem::create_directories(cacheDirectory, error);
+            if (error) {
+                outError = "could not create the token directory: " + error.message();
+                return false;
+            }
+        }
         mAuthentication = std::make_unique<MinecraftAuthentication>(XboxLiveConfig::android(),
                                                                     mAccount.mTokenCachePath,
                                                                     ProtocolInfo::MINECRAFT_VERSION_NETWORK);
         const std::string name = mAccount.mName;
+        mAuthentication->getLiveAuthentication().setCancelFlag(&mStopping);
         mAuthentication->getLiveAuthentication().setDeviceCodeCallback(
                 [name](const std::string &verificationUri, const std::string &userCode) {
                     LOG_INFO(LogAreaID::Network, "[%s] Sign in to the broadcasting account at %s with the code %s",
@@ -87,6 +95,21 @@ bool BroadcastAccount::signIn(std::string &outError) {
 }
 
 void BroadcastAccount::run() {
+    int loginDelay = MIN_RECONNECT_SECONDS;
+    while (!mStopping.load()) {
+        std::string error;
+        if (signIn(error))
+            break;
+        if (!mStopping.load()) {
+            _setState(false, error);
+            LOG_WARN(LogAreaID::Network, "[%s] Could not sign in: %s", mAccount.mName.c_str(), error.c_str());
+            _wait(loginDelay);
+            loginDelay = std::min(loginDelay * 2, MAX_RECONNECT_SECONDS);
+        }
+    }
+    if (mStopping.load())
+        return;
+
     mWorkers.emplace_back(&BroadcastAccount::_keepPresence, this);
     mWorkers.emplace_back([this] {
         FriendSync(mAccount.mName, mConfigs, *mAuthentication, mHistory, mFriendCount, mStopping).run();
@@ -152,10 +175,21 @@ bool BroadcastAccount::_listen(std::string &outError) {
     settings.mGameVersion = ProtocolInfo::MINECRAFT_VERSION_NETWORK;
     settings.mRakNet = false;
     settings.mNetherNet = true;
+    settings.mNetherNetOnlineOnly = true;
     settings.mAuthentication = mAuthentication.get();
     settings.mOnlineSignaling =
             config->mWebSocketSignaling ? NetherNetSignalingType::WebSocket : NetherNetSignalingType::JsonRpc;
     settings.mPublishSession = true;
+    settings.mVerifyIdentity = [](const std::string &authJwt, const std::string &clientJwt, ClientIdentityData &identity) {
+        LoginChainVerifier verifier;
+        if (!verifier.verify(authJwt, clientJwt) || !verifier.isSigned() || verifier.getXuid().empty())
+            return false;
+        identity.mXuid = verifier.getXuid();
+        identity.mDisplayName = verifier.getDisplayName();
+        identity.mIdentity = verifier.getIdentity();
+        identity.mTitleId = verifier.getTitleId();
+        return true;
+    };
 
     std::unique_ptr<BedrockListener> listener = std::make_unique<BedrockListener>();
     if (!listener->listen(settings, outError))
@@ -221,10 +255,19 @@ void BroadcastAccount::_acceptPlayer(BedrockListener &listener) {
         return;
 
     mActiveTransfers.fetch_add(1);
-    std::thread([this](IncomingConnection connection) {
-        _transfer(std::move(connection));
+    try {
+        std::thread([this](IncomingConnection connection) {
+            try {
+                _transfer(std::move(connection));
+            } catch (const std::exception &error) {
+                LOG_WARN(LogAreaID::Network, "Xbox broadcasting transfer failed: %s", error.what());
+            }
+            mActiveTransfers.fetch_sub(1);
+        }, std::move(incoming)).detach();
+    } catch (...) {
         mActiveTransfers.fetch_sub(1);
-    }, std::move(incoming)).detach();
+        throw;
+    }
 }
 
 void BroadcastAccount::_transfer(IncomingConnection incoming) {
@@ -313,7 +356,7 @@ void BroadcastAccount::_keepPresence() {
     while (!mStopping.load()) {
         int heartbeat = XboxPresenceService::DEFAULT_HEARTBEAT_SECONDS;
         std::string error;
-        if (!presence.update(heartbeat, error))
+        if (!presence.update(heartbeat, error, &mStopping))
             LOG_WARN(LogAreaID::Network, "[%s] Could not update the presence: %s", mAccount.mName.c_str(),
                      error.c_str());
         _wait(heartbeat);

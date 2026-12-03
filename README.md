@@ -6,14 +6,14 @@
 	<br>
 	<b>Falcon Broadcaster</b>
 	<br>
-	Lists a Minecraft: Bedrock Edition server in the Xbox Live friends list, written in C++17
+	Lists a Minecraft: Bedrock Edition server in the Xbox Live friends list, written in C++20
 </p>
 
 <p align="center">
 	<a href="https://github.com/Falcon-MC/Broadcaster/actions/workflows/ci.yml"><img src="https://github.com/Falcon-MC/Broadcaster/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 	<a href="https://github.com/Falcon-MC/Broadcaster/actions/workflows/release.yml"><img src="https://github.com/Falcon-MC/Broadcaster/actions/workflows/release.yml/badge.svg" alt="Release"></a>
 	<img src="https://img.shields.io/badge/minecraft-v1.26.60%20(Bedrock)-56383E" alt="Minecraft">
-	<img src="https://img.shields.io/badge/language-C%2B%2B17-00599C" alt="C++17">
+	<img src="https://img.shields.io/badge/language-C%2B%2B20-00599C" alt="C++20">
 	<img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
 </p>
 
@@ -39,7 +39,18 @@ cannot be added. Every player who joins is sent straight on to the server.
 It is built on [Falcon.Network](https://github.com/Falcon-MC/Falcon/tree/dev/Falcon.Network), which provides the Xbox Live services, the
 multiplayer session and the NetherNet transport.
 
-## Getting started
+## Falcon plugin
+
+Build the project and copy `build/plugin/Broadcaster` into Falcon's `plugins/` directory.
+Start Falcon to generate `plugins/Broadcaster/data/broadcaster.json`. Set `server.host` and
+`server.port`, then run `broadcaster reload` from the server console. The plugin also accepts
+`broadcaster status`, `broadcaster friends` and `broadcaster stop`.
+
+To migrate an existing embedded setup, copy `broadcaster.json` into the plugin's data directory.
+Copy the token and history files there too if your configuration uses relative paths. Those paths
+resolve relative to the copied configuration. Absolute paths keep their existing locations.
+
+## Standalone executable
 
 Run `FalconBroadcaster`. The first start writes `broadcaster.json` and exits; set `server.host` and `server.port`
 to the server players are sent to, then start it again. It asks you to sign in each broadcasting account with a
@@ -62,7 +73,7 @@ Microsoft device code and keeps its token at the path set in `accounts`.
     "maxPlayers": 20,
     "queryServer": true,
     "updateInterval": 30,
-    "signaling": "websocket"
+    "signaling": "jsonrpc"
   },
   "accounts": [
     { "name": "main", "token": "cache/token.json" }
@@ -99,7 +110,7 @@ The settings, tokens and logs live in `/data`. A Pterodactyl egg is in the
 
 ## Building
 
-Requires CMake 3.16+, a C++17 compiler, zlib and OpenSSL. The first configure needs network access to fetch the
+Requires CMake 3.16+, a C++20 compiler, zlib and OpenSSL. The first configure needs network access to fetch the
 dependencies. On Windows the reference toolchain is MSYS2 UCRT64.
 
 ```

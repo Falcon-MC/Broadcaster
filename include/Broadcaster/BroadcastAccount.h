@@ -56,7 +56,6 @@ public:
      */
     void run();
 
-    void stop();
 
     void advertise(const Advertisement &advertisement);
 

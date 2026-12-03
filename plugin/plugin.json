@@ -1,0 +1,9 @@
+{
+  "name": "Broadcaster",
+  "version": "1.0.1",
+  "api-version": "1.0",
+  "main": "BroadcasterPlugin",
+  "runtime": "native",
+  "authors": ["Falcon-MC"],
+  "description": "Publishes a Bedrock server in the Xbox Live friends list"
+}

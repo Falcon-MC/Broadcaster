@@ -16,7 +16,7 @@
  */
 class Broadcaster {
 public:
-    Broadcaster(std::string configPath, BroadcasterConfig config);
+    Broadcaster(std::string configPath, BroadcasterConfig config, bool resolvePathsFromConfig = false);
     ~Broadcaster();
 
     Broadcaster(const Broadcaster &) = delete;
@@ -46,6 +46,7 @@ private:
     void _wait(int seconds);
 
     std::string mConfigPath;
+    bool mResolvePathsFromConfig;
     BroadcasterConfigStore mConfigs;
     PlayerHistory mHistory;
     std::atomic<bool> mStopping{false};

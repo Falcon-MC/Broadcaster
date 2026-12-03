@@ -1,9 +1,13 @@
 #include "Broadcaster/Broadcaster.h"
 
 #include "Core/Debug/BedrockLog.h"
+#include "Core/Json/Json.h"
+#include "Network/Http/HttpClient.h"
 #include "Network/ServerQuery.h"
 
 #include <chrono>
+#include <climits>
+#include <exception>
 #include <thread>
 #include <utility>
 
@@ -15,10 +19,47 @@ namespace {
         return left.mMaxPlayers == right.mMaxPlayers && left.mWebSocketSignaling == right.mWebSocketSignaling;
     }
 
+
+    bool queryNetherNet(const BroadcasterConfig &config, const std::atomic<bool> &stopping, ServerQueryResult &result) {
+        std::string host = config.mServerHost;
+        if (host.find(':') != std::string::npos && !host.starts_with('['))
+            host = '[' + host + ']';
+        const std::string url = "http://" + host + ':' + std::to_string(config.mServerPort) + "/v1/join";
+
+        HttpResponse response;
+        std::string error;
+        if (!HttpClient::get(url, {}, response, error, 2000, 16384, &stopping) || response.mStatus != 200)
+            return false;
+
+        const std::unique_ptr<json::Value> status = json::parse(response.mBody);
+        if (status == nullptr || !status->isObject())
+            return false;
+
+        const json::Value *name = status->get("name");
+        const json::Value *level = status->get("level");
+        const json::Value *players = status->get("players");
+        const json::Value *maxPlayers = status->get("maxPlayers");
+        if (name == nullptr || level == nullptr || players == nullptr || !players->isNumber()
+            || maxPlayers == nullptr || !maxPlayers->isNumber())
+            return false;
+
+        result.mMotd = name->string();
+        result.mSubMotd = level->string();
+        const auto count = players->number();
+        const auto limit = maxPlayers->number();
+        if (!(count >= 0 && count <= INT_MAX && limit > 0 && limit <= INT_MAX))
+            return false;
+
+        result.mPlayerCount = static_cast<int>(count);
+        result.mMaxPlayers = static_cast<int>(limit);
+        return true;
+    }
+
 }
 
-Broadcaster::Broadcaster(std::string configPath, BroadcasterConfig config)
-        : mConfigPath(std::move(configPath)), mConfigs(config), mHistory(config.mPlayerHistoryPath) {
+Broadcaster::Broadcaster(std::string configPath, BroadcasterConfig config, bool resolvePathsFromConfig)
+        : mConfigPath(std::move(configPath)), mResolvePathsFromConfig(resolvePathsFromConfig),
+          mConfigs(config), mHistory(config.mPlayerHistoryPath) {
 }
 
 Broadcaster::~Broadcaster() {
@@ -29,28 +70,16 @@ Broadcaster::~Broadcaster() {
 
 void Broadcaster::stop() {
     mStopping.store(true);
-    std::lock_guard<std::mutex> guard(mAccountsMutex);
-    for (std::unique_ptr<BroadcastAccount> &account: mAccounts)
-        account->stop();
 }
 
 bool Broadcaster::run(std::string &outError) {
     mHistory.load();
 
     const std::shared_ptr<const BroadcasterConfig> config = mConfigs.get();
-    for (const BroadcastAccountConfig &accountConfig: config->mAccounts) {
-        if (mStopping.load())
-            return true;
-
-        std::unique_ptr<BroadcastAccount> account(new BroadcastAccount(accountConfig, mConfigs, mHistory, mStopping));
-        std::string error;
-        if (!account->signIn(error)) {
-            LOG_WARN(LogAreaID::Network, "[%s] Could not sign in, skipping this account: %s",
-                     accountConfig.mName.c_str(), error.c_str());
-            continue;
-        }
+    {
         std::lock_guard<std::mutex> guard(mAccountsMutex);
-        mAccounts.push_back(std::move(account));
+        for (const BroadcastAccountConfig &accountConfig: config->mAccounts)
+            mAccounts.emplace_back(std::make_unique<BroadcastAccount>(accountConfig, mConfigs, mHistory, mStopping));
     }
 
     std::vector<BroadcastAccount *> accounts;
@@ -65,20 +94,45 @@ bool Broadcaster::run(std::string &outError) {
     }
 
     std::vector<std::thread> threads;
-    for (BroadcastAccount *account: accounts)
-        threads.emplace_back(&BroadcastAccount::run, account);
-
-    _advertise();
-
+    threads.reserve(accounts.size());
+    bool success = true;
+    try {
+        for (BroadcastAccount *account: accounts) {
+            threads.emplace_back([this, account]() {
+                try {
+                    account->run();
+                } catch (const std::exception &error) {
+                    LOG_WARN(LogAreaID::Network, "Xbox broadcasting worker failed: %s", error.what());
+                    stop();
+                }
+            });
+        }
+        _advertise();
+    } catch (const std::exception &error) {
+        outError = error.what();
+        stop();
+        success = false;
+    } catch (...) {
+        stop();
+        for (std::thread &thread: threads)
+            thread.join();
+        throw;
+    }
     for (std::thread &thread: threads)
         thread.join();
-    return true;
+
+    std::vector<std::unique_ptr<BroadcastAccount>> stopped;
+    {
+        std::lock_guard<std::mutex> guard(mAccountsMutex);
+        stopped.swap(mAccounts);
+    }
+    return success;
 }
 
 bool Broadcaster::reload(std::string &outError) {
     BroadcasterConfig next;
     bool created = false;
-    if (!BroadcasterConfig::load(mConfigPath, next, created, outError))
+    if (!BroadcasterConfig::load(mConfigPath, next, created, outError, mResolvePathsFromConfig))
         return false;
     if (created) {
         outError = mConfigPath + " was missing, the defaults were written to it";
@@ -141,7 +195,8 @@ Advertisement Broadcaster::_queryAdvertisement(const BroadcasterConfig &config) 
 
     ServerQueryResult result;
     std::string error;
-    if (!ServerQuery::query(config.mServerHost, config.mServerPort, result, error)) {
+    if (!ServerQuery::query(config.mServerHost, config.mServerPort, result, error)
+        && !queryNetherNet(config, mStopping, result)) {
         LOG_WARN(LogAreaID::Network, "Could not query %s:%u: %s", config.mServerHost.c_str(),
                  (unsigned int) config.mServerPort, error.c_str());
         return advertisement;

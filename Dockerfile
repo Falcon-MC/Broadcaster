@@ -10,7 +10,7 @@ COPY CMakeLists.txt ./
 COPY include include
 COPY src src
 
-RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_USE_STATIC_LIBS=ON \
+RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_USE_STATIC_LIBS=ON -DBROADCASTER_BUILD_PLUGIN=OFF \
     && cmake --build build --parallel \
     && strip build/FalconBroadcaster
 

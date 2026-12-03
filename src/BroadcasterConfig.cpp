@@ -113,7 +113,7 @@ const BroadcastRoute *BroadcasterConfig::route(const RoutedPlayer &player) const
 }
 
 bool BroadcasterConfig::load(const std::string &path, BroadcasterConfig &outConfig, bool &outCreated,
-                             std::string &outError) {
+                             std::string &outError, bool resolvePathsFromConfig) {
     outCreated = false;
     outConfig = BroadcasterConfig();
 
@@ -209,6 +209,17 @@ bool BroadcasterConfig::load(const std::string &path, BroadcasterConfig &outConf
 
     const json::Value *cache = section(*root, "cache");
     readString(cache, "playerHistory", outConfig.mPlayerHistoryPath);
+
+    if (resolvePathsFromConfig) {
+        const auto directory = std::filesystem::path(path).parent_path();
+        const auto resolve = [&directory](std::string &value) {
+            if (!value.empty())
+                value = (directory / value).lexically_normal().string();
+        };
+        for (auto &account: outConfig.mAccounts)
+            resolve(account.mTokenCachePath);
+        resolve(outConfig.mPlayerHistoryPath);
+    }
 
     if (signaling != "websocket" && signaling != "jsonrpc") {
         outError = "session.signaling must be \"websocket\" or \"jsonrpc\"";

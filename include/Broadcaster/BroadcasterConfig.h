@@ -53,7 +53,7 @@ struct BroadcasterConfig {
     int mMaxPlayers = 20;
     bool mQueryServer = true;
     int mUpdateIntervalSeconds = 30;
-    bool mWebSocketSignaling = true;
+    bool mWebSocketSignaling = false;
 
     std::vector<BroadcastAccountConfig> mAccounts;
 
@@ -70,7 +70,8 @@ struct BroadcasterConfig {
      * Loads the file, or writes the default settings to it when it does not exist yet.
      * outCreated reports that the defaults were just written and must be edited first.
      */
-    static bool load(const std::string &path, BroadcasterConfig &outConfig, bool &outCreated, std::string &outError);
+    static bool load(const std::string &path, BroadcasterConfig &outConfig, bool &outCreated, std::string &outError,
+                     bool resolvePathsFromConfig = false);
 
     /**
      * The name of a DeviceOS value as written in routes, or an empty string when it has none.
